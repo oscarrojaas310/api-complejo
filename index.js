@@ -8,7 +8,7 @@ const rutasPiscina = require('./src/piscina'); // Importa las rutas de inscripci
 const rutasFutbol = require('./src/futbol'); // Importa las rutas de inscripción de fútbol
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 3000;
 
 // Middlewares globales
 app.use(cors()); // Evita bloqueos de seguridad al conectar con React/Vercel

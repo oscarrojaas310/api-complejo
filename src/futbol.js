@@ -32,8 +32,6 @@ router.get('/tasa-bcv', async (req, res) => {
   }
 });
 
-
-
 router.post('/inscripciones', async (req, res) => {
   const {
     nombre_alumno,
@@ -46,17 +44,16 @@ router.post('/inscripciones', async (req, res) => {
     nombre_representante,
     cedula_representante,
     telefono_representante,
-    bloque_seleccionado // String compuesto 'nivel|horario_asignado' enviado por React
+    bloque_seleccionado,
+    foto_url // 👈 1. Recibimos foto_url
   } = req.body;
 
-  // 1. Validación estricta en el servidor incorporando campos cronológicos
   if (!nombre_alumno || !edad_alumno || !fecha_nacimiento || !direccion || !cedula_representante || !telefono_representante || !bloque_seleccionado) {
     return res.status(400).json({ 
       error: 'Error: Faltan campos obligatorios para procesar la inscripción en fútbol.' 
     });
   }
 
-  // 2. Desestructuración asíncrona del bloque unificado para extraer las columnas individuales
   const partesBloque = bloque_seleccionado.split('|');
   if (partesBloque.length !== 2) {
     return res.status(400).json({
@@ -64,19 +61,17 @@ router.post('/inscripciones', async (req, res) => {
     });
   }
   
-  const nivel = partesBloque[0];           // Ej: "Sub-6" o "Rango 9 a 14 años (Mañana)"
-  const horario_asignado = partesBloque[1]; // Ej: "Lunes, Miércoles y Viernes: 08:00 AM - 09:15 AM"
+  const nivel = partesBloque[0];
+  const horario_asignado = partesBloque[1];
 
   const conexion = await pool.getConnection();
 
   try {
     await conexion.beginTransaction();
 
-    // 🔒 Blindaje contra saltos de 30,000 en TiDB: calculamos el siguiente ID consecutivo real
     const [filasMax] = await conexion.query('SELECT COALESCE(MAX(id), 0) + 1 AS siguienteId FROM alumnos_futbol FOR UPDATE');
     const siguienteId = Number(filasMax[0]?.siguienteId || 1);
 
-    // 3. Sentencia SQL apuntando al nombre oficial de tu tabla: 'alumnos_futbol' incluyendo `id`
     const queryText = `
       INSERT INTO alumnos_futbol (
         id,
@@ -92,25 +87,27 @@ router.post('/inscripciones', async (req, res) => {
         telefono_representante, 
         nivel, 
         horario_asignado,
+        foto_url,
         registrado_el
       ) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());
     `;
 
     const values = [
       siguienteId,
       nombre_alumno,
       parseInt(edad_alumno, 10),
-      fecha_nacimiento,       // Formato string de fecha nativa 'YYYY-MM-DD'
-      cedula_alumno || null,  // Guarda un valor nulo limpio si el niño no posee cédula aún
+      fecha_nacimiento,
+      cedula_alumno || null,
       direccion,
-      patologia || null,      // Mapea la alerta médica de salud en la fila
-      es_menor_edad ? 1 : 0,  // Mapeo booleano nativo para tinyint de MySQL
+      patologia || null,
+      es_menor_edad ? 1 : 0,
       nombre_representante,
       cedula_representante,
       telefono_representante,
       nivel,
-      horario_asignado
+      horario_asignado,
+      foto_url || null // 👈 2. Guardamos la URL de Supabase (o null si no tiene)
     ];
 
     await conexion.query(queryText, values);
@@ -118,7 +115,7 @@ router.post('/inscripciones', async (req, res) => {
 
     return res.status(201).json({
       mensaje: '¡Atleta registrado con éxito!',
-      id: siguienteId // 👈 Devuelve el ID consecutivo real al modo offline
+      id: siguienteId
     });
 
   } catch (error) {
@@ -131,6 +128,8 @@ router.post('/inscripciones', async (req, res) => {
     conexion.release();
   }
 });
+
+
 // GET: Panel de control con mallas horarias oficiales de la Academia de Fútbol
 router.get('/dashboard', async (req, res) => {
   try {
@@ -298,10 +297,10 @@ router.put('/alumnos/:id', async (req, res) => {
     nombre_representante,
     cedula_representante,
     telefono_representante,
-    horario_asignado
+    horario_asignado,
+    foto_url // 👈 1. Recibimos foto_url
   } = req.body;
 
-  // 1. Validación de seguridad en el servidor
   if (!id || !nombre_alumno || !edad_alumno || !direccion || !cedula_representante || !telefono_representante || !horario_asignado) {
     return res.status(400).json({ 
       error: 'Error: Faltan campos obligatorios para procesar la actualización del atleta.' 
@@ -309,8 +308,6 @@ router.put('/alumnos/:id', async (req, res) => {
   }
 
   try {
-    // 📊 Cálculo dinámico del nivel/categoría basado en el horario asignado
-    // 📊 Cálculo dinámico e inequívoco de la categoría basado en el horario exacto
     let nivelAutomatico = 'Sub-6';
     const horarioLimpio = horario_asignado.trim();
 
@@ -330,8 +327,6 @@ router.put('/alumnos/:id', async (req, res) => {
       nivelAutomatico = 'Sub-6';
     }
 
-
-    // 2. Sentencia SQL corregida incorporando la columna 'nivel'
     const queryText = `
       UPDATE alumnos_futbol 
       SET 
@@ -345,12 +340,12 @@ router.put('/alumnos/:id', async (req, res) => {
         nombre_representante = ?, 
         cedula_representante = ?, 
         telefono_representante = ?, 
-        nivel = ?,           -- 💥 AGREGA ESTA LÍNEA
-        horario_asignado = ?
+        nivel = ?,
+        horario_asignado = ?,
+        foto_url = ?
       WHERE id = ?;
     `;
 
-    // 3. Inyección del valor calculado en la posición exacta del arreglo
     const values = [
       nombre_alumno,
       parseInt(edad_alumno, 10),
@@ -362,14 +357,14 @@ router.put('/alumnos/:id', async (req, res) => {
       nombre_representante || '',
       cedula_representante,
       telefono_representante,
-      nivelAutomatico, // 💥 AGREGA ESTA LÍNEA (Mapea con nivel = ?)
+      nivelAutomatico,
       horario_asignado,
+      foto_url !== undefined ? (foto_url || null) : null, // 👈 2. Actualizamos foto_url en MySQL
       id
     ];
 
     const [resultado] = await pool.query(queryText, values);
 
-    // Verificar si el atleta existía en la base de datos
     if (resultado.affectedRows === 0) {
       return res.status(404).json({ 
         error: 'El atleta especificado no se encuentra registrado en el sistema.' 
@@ -1097,7 +1092,6 @@ router.get('/reporte-asistencia', async (req, res) => {
     }
   }
 });
-
 router.delete('/alumnos/:id', async (req, res) => {
   const { id } = req.params;
   const conexion = await pool.getConnection();
@@ -1105,22 +1099,56 @@ router.delete('/alumnos/:id', async (req, res) => {
   try {
     await conexion.beginTransaction();
 
-    // 🔓 Desactivamos temporalmente el bloqueo de llaves foráneas solo para esta sesión
-    await conexion.query('SET FOREIGN_KEY_CHECKS = 0');
+    // 1. Rescatamos la URL de la foto ANTES de borrar el registro en MySQL
+    const [filas] = await conexion.query('SELECT foto_url FROM alumnos_futbol WHERE id = ?', [id]);
+    const fotoUrl = filas[0]?.foto_url;
 
-    // Borramos registros asociados (Asegúrate de que los nombres coincidan con tu BD en Aiven)
+    // 2. Desactivamos llaves foráneas y eliminamos registros relacionados
+    await conexion.query('SET FOREIGN_KEY_CHECKS = 0');
     await conexion.query('DELETE FROM asistencias_futbol WHERE alumno_id = ?', [id]);
     await conexion.query('DELETE FROM pagos_futbol WHERE alumno_id = ?', [id]);
-    
-    // ⚠️ VERIFICA ESTE NOMBRE: ¿Tu tabla principal en Aiven se llama 'futbol_alumnos' o 'alumnos_futbol'?
     await conexion.query('DELETE FROM alumnos_futbol WHERE id = ?', [id]);
-
-    // 🔒 Reactivamos la seguridad de llaves foráneas
     await conexion.query('SET FOREIGN_KEY_CHECKS = 1');
 
     await conexion.commit();
-    return res.status(200).json({ mensaje: 'Atleta eliminado definitivamente.' });
-  } catch (error) {
+    let estadoStorage = 'Sin foto asociada';
+
+    if (fotoUrl && fotoUrl.includes('/storage/v1/object/public/fotos-alumnos/')) {
+      try {
+        const rutaArchivo = fotoUrl.split('/storage/v1/object/public/fotos-alumnos/')[1];
+        const dominioSupabase = new URL(fotoUrl).origin;
+        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+        if (!serviceKey) {
+          estadoStorage = 'ERROR: Falta SUPABASE_SERVICE_ROLE_KEY en Render';
+        } else if (!rutaArchivo) {
+          estadoStorage = 'ERROR: No se pudo extraer rutaArchivo';
+        } else {
+          // Endpoint directo por archivo: DELETE /storage/v1/object/{bucket}/{wildcard}
+          const respStorage = await fetch(
+            `${dominioSupabase}/storage/v1/object/fotos-alumnos/${decodeURIComponent(rutaArchivo)}`,
+            {
+              method: 'DELETE',
+              headers: {
+                Authorization: `Bearer ${serviceKey}`,
+                apikey: serviceKey
+              }
+            }
+          );
+
+          const textoResp = await respStorage.text();
+          estadoStorage = `Status ${respStorage.status}: ${textoResp}`;
+        }
+      } catch (errStorage) {
+        estadoStorage = `Excepción: ${errStorage.message}`;
+      }
+    }
+
+       return res.status(200).json({
+      mensaje: 'Atleta y foto eliminados definitivamente.',
+      debug_storage: estadoStorage
+    });
+  } catch (error) { // 👈 Faltaba este bloque catch
     await conexion.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
     await conexion.rollback();
     console.error('❌ Error al eliminar atleta de fútbol:', error);
@@ -1129,6 +1157,8 @@ router.delete('/alumnos/:id', async (req, res) => {
     conexion.release();
   }
 });
+
+
 // GET: Exportar lista oficial de atletas por turno/horario en PDF con Cintillo (Fútbol)
 router.get('/exportar-turno-pdf', async (req, res) => {
   const { horario } = req.query;

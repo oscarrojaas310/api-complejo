@@ -3,65 +3,75 @@ const router = express.Router();
 const pool = require('./db'); // Importa el pool de MySQL
 const path = require('path'); 
 
-// POST: Registrar matrícula de alumno en la piscina con ID consecutivo blindado
+
 router.post('/inscripciones', async (req, res) => {
   const {
     nombre_alumno,
     edad_alumno,
+    fecha_nacimiento,
+    cedula_alumno,
     direccion,
+    patologia,
     es_menor_edad,
     nombre_representante,
     cedula_representante,
     telefono_representante,
-    nivel
+    nivel,
+    horario_asignado,
+    foto_url // 👈 1. Recibimos foto_url desde React
   } = req.body;
 
-  // Validación en el servidor
-  if (!nombre_alumno || !edad_alumno || !direccion || !cedula_representante || !telefono_representante || !nivel || !req.body.horario_asignado) {
+  if (!nombre_alumno || !edad_alumno || !direccion || !cedula_representante || !telefono_representante || !nivel || !horario_asignado) {
     return res.status(400).json({ 
       error: 'Error: Faltan campos obligatorios para procesar la inscripción.' 
     });
   }
 
-  const horario_asignado = req.body.horario_asignado;
-  const conexion = await pool.getConnection(); // Abrimos conexión dedicada para evitar choques
+  const conexion = await pool.getConnection();
 
   try {
     await conexion.beginTransaction();
 
-    // 1. Consultamos el último ID real de la tabla bloqueando la lectura por milisegundos
     const [filasMax] = await conexion.query('SELECT COALESCE(MAX(id), 0) + 1 AS siguienteId FROM alumnos FOR UPDATE');
-    const siguienteId = filasMax[0].siguienteId;
+    const siguienteId = Number(filasMax[0]?.siguienteId || 1);
 
-    // 2. Insertamos incluyendo explícitamente la columna `id` con ese número consecutivo
+    // 👈 2. Agregamos `foto_url` en la lista de columnas y un `?` adicional en VALUES
     const queryText = `
       INSERT INTO alumnos (
         id,
         nombre_alumno, 
         edad_alumno, 
+        fecha_nacimiento,
+        cedula_alumno,
         direccion, 
+        patologia,
         es_menor_edad, 
         nombre_representante, 
         cedula_representante, 
         telefono_representante, 
         nivel, 
         horario_asignado,
+        foto_url,
         registrado_el
       ) 
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW());
     `;
 
     const values = [
       siguienteId,
       nombre_alumno,
       parseInt(edad_alumno, 10),
+      fecha_nacimiento || null,
+      cedula_alumno || 'N/A',
       direccion,
+      patologia || 'Ninguna',
       es_menor_edad ? 1 : 0,
       nombre_representante,
       cedula_representante,
       telefono_representante,
       nivel,
-      horario_asignado
+      horario_asignado,
+      foto_url || null // 👈 3. Guardamos el enlace de Supabase en la base de datos
     ];
 
     await conexion.query(queryText, values);
@@ -69,17 +79,17 @@ router.post('/inscripciones', async (req, res) => {
 
     return res.status(201).json({
       mensaje: '¡Alumno registrado en la nube con éxito!',
-      id: siguienteId // 👈 Devuelve el ID consecutivo exacto (ej. 133) al modo offline
+      id: siguienteId
     });
 
   } catch (error) {
     await conexion.rollback();
-    console.error('❌ Error al insertar en MySQL:', error);
+    console.error('❌ Error al insertar en MySQL (Piscina):', error);
     return res.status(500).json({ 
       error: 'Error interno en el servidor al guardar la matrícula.' 
     });
   } finally {
-    conexion.release(); // Liberamos la conexión siempre
+    conexion.release();
   }
 });
 
@@ -906,13 +916,17 @@ router.put('/alumnos/:id', async (req, res) => {
   const {
     nombre_alumno,
     edad_alumno,
+    fecha_nacimiento,
+    cedula_alumno,
     direccion,
+    patologia,
     es_menor_edad,
     nombre_representante,
     cedula_representante,
     telefono_representante,
     nivel,
-    horario_asignado
+    horario_asignado,
+    foto_url // 👈 NUEVO: Recibimos la URL de Supabase (o null si la quitaron)
   } = req.body;
 
   // Validación básica de campos requeridos del lado del servidor
@@ -922,39 +936,51 @@ router.put('/alumnos/:id', async (req, res) => {
     });
   }
 
+  // Limpiamos el formato de fecha ISO ('2018-05-10T00:00:00.000Z' -> '2018-05-10') para MySQL/TiDB
+  const fechaNacLimpia = fecha_nacimiento 
+    ? String(fecha_nacimiento).split('T')[0] 
+    : null;
+
   try {
     const queryText = `
       UPDATE alumnos 
       SET 
         nombre_alumno = ?, 
         edad_alumno = ?, 
+        fecha_nacimiento = ?,
+        cedula_alumno = ?,
         direccion = ?, 
+        patologia = ?,
         es_menor_edad = ?, 
         nombre_representante = ?, 
         cedula_representante = ?, 
         telefono_representante = ?, 
         nivel = ?, 
-        horario_asignado = ?
+        horario_asignado = ?,
+        foto_url = ?
       WHERE id = ?;
-    `;
+    `; // 👈 NUEVO: Agregado foto_url = ?
 
     const values = [
       nombre_alumno,
       parseInt(edad_alumno, 10),
+      fechaNacLimpia,
+      cedula_alumno || 'N/A',
       direccion,
-      es_menor_edad ? 1 : 0, // Mapeo booleano nativo para MySQL
-      es_menor_edad ? nombre_representante : '', // Limpia el nombre del representante si ya es mayor de edad
+      patologia || 'Ninguna',
+      es_menor_edad ? 1 : 0,
+      es_menor_edad ? nombre_representante : '',
       cedula_representante,
       telefono_representante,
       nivel,
       horario_asignado,
-      id // El ID va de último para morder el WHERE
+      foto_url || null, // 👈 NUEVO: Guarda la URL o limpia a NULL si presionaron "Quitar"
+      id // El ID va de último para el WHERE
     ];
 
-    // Ejecuta la consulta en tu pool activo (XAMPP o Aiven de forma automática)
+    // Ejecuta la consulta en tu pool activo (XAMPP o TiDB Cloud)
     const [resultado] = await pool.query(queryText, values);
 
-    // Si por algún motivo el ID no existe en la base de datos
     if (resultado.affectedRows === 0) {
       return res.status(404).json({ error: 'El alumno especificado no existe.' });
     }
@@ -970,7 +996,6 @@ router.put('/alumnos/:id', async (req, res) => {
     });
   }
 });
-
 
 const PDFDocument = require('pdfkit');
 
@@ -1356,15 +1381,45 @@ router.delete('/alumnos/:id', async (req, res) => {
 
   try {
     await conexion.beginTransaction();
-    await conexion.query('SET FOREIGN_KEY_CHECKS = 0');
 
+    // 1. Rescatamos la URL de la foto ANTES de borrar el registro de MySQL
+    const [filas] = await conexion.query('SELECT foto_url FROM alumnos WHERE id = ?', [id]);
+    const fotoUrl = filas[0]?.foto_url;
+
+    // 2. Eliminamos registros relacionados y al alumno en TiDB
+    await conexion.query('SET FOREIGN_KEY_CHECKS = 0');
     await conexion.query('DELETE FROM asistencias WHERE alumno_id = ?', [id]);
     await conexion.query('DELETE FROM pagos WHERE alumno_id = ?', [id]);
     await conexion.query('DELETE FROM alumnos WHERE id = ?', [id]);
-
     await conexion.query('SET FOREIGN_KEY_CHECKS = 1');
+
     await conexion.commit();
-    return res.status(200).json({ mensaje: 'Alumno de piscina eliminado definitivamente.' });
+
+    // 3. Si tenía foto alojada en nuestro Supabase, la borramos del bucket 'fotos-alumnos'
+    if (fotoUrl && fotoUrl.includes('/storage/v1/object/public/fotos-alumnos/')) {
+      try {
+        const rutaArchivo = fotoUrl.split('/storage/v1/object/public/fotos-alumnos/')[1];
+        const dominioSupabase = new URL(fotoUrl).origin;
+        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+        if (rutaArchivo && serviceKey) {
+          await fetch(
+            `${dominioSupabase}/storage/v1/object/fotos-alumnos/${decodeURIComponent(rutaArchivo)}`,
+            {
+              method: 'DELETE',
+              headers: {
+                Authorization: `Bearer ${serviceKey}`,
+                apikey: serviceKey
+              }
+            }
+          );
+        }
+      } catch (errStorage) {
+        console.warn('⚠️ Alumno borrado en BD, pero no se pudo limpiar foto en Supabase:', errStorage.message);
+      }
+    }
+
+    return res.status(200).json({ mensaje: 'Alumno y foto eliminados definitivamente.' });
   } catch (error) {
     await conexion.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
     await conexion.rollback();
